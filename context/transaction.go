@@ -43,6 +43,7 @@ func (tx *EventChannel) UpdateConfigHandler(handler func(ctx context.Context, s1
 func (tx *EventChannel) Start(ctx context.Context) {
 	for {
 		quit := func() (q bool) {
+			defer func() { _ = recover() }() // AMF-IMS: recover per-iteration; keep the UE goroutine ALIVE
 			select {
 			case msg := <-tx.Message:
 				switch msg := msg.(type) {
