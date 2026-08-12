@@ -42,30 +42,31 @@ func (tx *EventChannel) UpdateConfigHandler(handler func(ctx context.Context, s1
 
 func (tx *EventChannel) Start(ctx context.Context) {
 	for {
-		select {
-		case msg := <-tx.Message:
-			switch msg := msg.(type) {
-			case NasMsg:
-				tx.NasHandler(tx.AmfUe, msg)
-			case NgapMsg:
-				tx.NgapHandler(tx.AmfUe, msg)
-			case SbiMsg:
-				p_1, p_2, p_3, p_4 := tx.SbiHandler(ctx, msg.UeContextId, msg.ReqUri, msg.Msg)
-				res := SbiResponseMsg{
-					RespData:       p_1,
-					LocationHeader: p_2,
-					ProblemDetails: p_3,
-					TransferErr:    p_4,
+		quit := func() (q bool) {
+			select {
+			case msg := <-tx.Message:
+				switch msg := msg.(type) {
+				case NasMsg:
+					tx.NasHandler(tx.AmfUe, msg)
+				case NgapMsg:
+					tx.NgapHandler(tx.AmfUe, msg)
+				case SbiMsg:
+					p_1, p_2, p_3, p_4 := tx.SbiHandler(ctx, msg.UeContextId, msg.ReqUri, msg.Msg)
+					res := SbiResponseMsg{RespData: p_1, LocationHeader: p_2, ProblemDetails: p_3, TransferErr: p_4}
+					msg.Result <- res
+				case ConfigMsg:
+					tx.ConfigHandler(ctx, msg.Supi, msg.Sst, msg.Sd, msg.Msg)
 				}
-				msg.Result <- res
-			case ConfigMsg:
-				tx.ConfigHandler(ctx, msg.Supi, msg.Sst, msg.Sd, msg.Msg)
+			case event := <-tx.Event:
+				if event == "quit" {
+					tx.AmfUe.TxLog.Infof("closed ue goroutine")
+					return true
+				}
 			}
-		case event := <-tx.Event:
-			if event == "quit" {
-				tx.AmfUe.TxLog.Infof("closed ue goroutine")
-				return
-			}
+			return false
+		}()
+		if quit {
+			return
 		}
 	}
 }
