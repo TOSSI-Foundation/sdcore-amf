@@ -34,6 +34,7 @@ func NewTimer(d time.Duration, maxRetryTimes int,
 
 	go func(ticker *time.Ticker) {
 		defer ticker.Stop()
+		defer func() { _ = recover() }() // AMF-IMS: a released-UE timer callback must never crash the AMF
 
 		for {
 			select {
