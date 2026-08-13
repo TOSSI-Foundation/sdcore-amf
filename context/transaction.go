@@ -73,5 +73,6 @@ func (tx *EventChannel) Start(ctx context.Context) {
 }
 
 func (tx *EventChannel) SubmitMessage(msg any) {
+	defer func() { _ = recover() }() // AMF-IMS: survive send-on-closed race
 	tx.Message <- msg
 }
