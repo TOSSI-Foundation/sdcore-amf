@@ -1,81 +1,65 @@
-<!--
-SPDX-FileCopyrightText: 2021 Open Networking Foundation <info@opennetworking.org>
-SPDX-FileCopyrightText: 2025 Canonical Ltd
-Copyright 2019 free5GC.org
+# sdcore-amf — IMS-enabled
 
-SPDX-License-Identifier: Apache-2.0
--->
-[![Go Report Card](https://goreportcard.com/badge/github.com/omec-project/amf)](https://goreportcard.com/report/github.com/omec-project/amf)
-[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/11716/badge)](https://www.bestpractices.dev/projects/11716)
-[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/omec-project/amf/badge)](https://scorecard.dev/viewer/?uri=github.com/omec-project/amf)
+A fork of [omec-project/amf](https://github.com/omec-project/amf) at commit **`88ba081`**, hardened so
+that a single bad message cannot take the AMF down while IMS traffic is running.
 
-# amf
-It is a control plane function in the 5G core network. AMF supports termination
-of NAS signalling, NAS ciphering & integrity protection, registration
-management, connection management, mobility management, access authentication
-and authorization, security context management.
+Branch `setu-ims-rel1` is the SETU IMS Release 1 line. The first commit on it is the unmodified
+upstream tree, so `git diff <baseline>..HEAD` shows exactly what we changed and nothing else.
 
-## AMF flow Diagram
-![AMF Flow Diagram](docs/images/README-AMF.png)
+## Why
 
-AMF takes configuration from NFConfig Service. Configuration is handled at
- the Network Slice level. Configuration (Network Slices) can be added, removed and
-deleted. AMF has a prometheus interface to export metrics. Metrics include
-connected gNodeB's and its status.
+This branch contains **no IMS protocol logic at all**. The AMF needs none: IMS interworking lives in
+the SMF and PCF. What the AMF needed was resilience.
 
-## Dynamic Network configuration (via webconsole)
+Running IMS pushes the AMF through paths a data-only deployment rarely reaches — dedicated bearer
+modifications, released UEs whose timers are still armed, per-UE goroutines being torn down while
+messages are still in flight. In stock code a panic on any of those paths takes down the whole AMF,
+and with it every subscriber on the network, not just the one whose message was malformed.
 
-AMF polls the webconsole every 5 seconds to fetch the latest Access and Mobility (PLMN, SNssai, TACs) configuration.
+A signalling element should never die on input someone else controls.
 
-### Setting Up Polling
+## What changed
 
-Include the `webuiUri` of the webconsole in the configuration file
+2 files modified — 2 hunks, +26 / −22.
+
+| File | Change |
+|---|---|
+| `context/transaction.go` | the per-UE event loop body lifted into a closure, so a panic can be recovered **per iteration** and the goroutine survives; plus a recover on `SubmitMessage` for the send-on-closed-channel race |
+| `context/timer.go` | a recover in the ticker goroutine, so a timer callback firing against a released UE cannot crash the process |
+
+`go.mod` and `go.sum` are **byte-identical to upstream**, with zero `replace` directives.
+
+## The changes in detail
+
+**Per-iteration recovery.** Stock `EventChannel.Start` runs its `select` directly in the `for` loop, so
+any panic in a NAS, NGAP, SBI or config handler unwinds the entire goroutine — and because that
+goroutine *is* the UE's serialisation point, the UE becomes permanently unresponsive. Lifting the loop
+body into a closure means a `recover()` returns control to the top of the loop with the goroutine
+intact. The refactor and the guard are separate commits, in that order, because the refactor is a pure
+restructuring with no behaviour change and is worth reviewing on its own.
+
+**The shutdown race.** `SubmitMessage` sends on a channel that a concurrent teardown may already have
+closed. That is a panic in the *sender's* goroutine, which is typically an HTTP handler, so it takes
+out an unrelated request path. A recover contains it.
+
+**Released-UE timers.** A ticker armed for a UE that has since been released will fire against freed
+state. The callback is now guarded so it fails quietly rather than taking the process with it.
+
+## A note on scope
+
+Recovering from panics is not a substitute for fixing what panics. These guards keep a lab network
+usable while the underlying cause is diagnosed, and every recovery is a signal that something upstream
+deserves a proper fix. They are deliberately narrow — three specific goroutine boundaries, not a
+blanket handler.
+
+## Building
+
+```bash
+make docker-build
 ```
-configuration:
-  ...
-  webuiUri: https://webui:5001 # or http://webui:5001
-  ...
-```
-The scheme (http:// or https://) must be explicitly specified. If no parameter is specified,
-AMF will use `http://webui:5001` by default.
 
-### HTTPS Support
+Standard upstream tooling against the pinned `go.mod`.
 
-If the webconsole is served over HTTPS and uses a custom or self-signed certificate,
-you must install the root CA certificate into the trust store of the AMF environment.
+## Licence
 
-Check the official guide for installing root CA certificates on Ubuntu:
-[Install a Root CA Certificate in the Trust Store](https://documentation.ubuntu.com/server/how-to/security/install-a-root-ca-certificate-in-the-trust-store/index.html)
-
-## The SD-Core AMF currently supports the following functionalities:
-- Termination of RAN CP interface (N2)
-- Termination of NAS (N1), NAS ciphering and integrity protection
-- Registration management
-- Connection management
-- Reachability management
-- Mobility Management
-- Provide transport for SM messages between UE and SMF
-- Transparent proxy for routing SM messages
-- Access Authentication
-- Access Authorization
-- Tracing with OpenTelemetry
-
-## Supported Procedures:
-- Registration/Deregistration
-- Registration update
-- UE initiated Service request
-- N2 Handover
-- Xn handover
-- PDU Establishment Request/Release
-- Paging
-- CN High Availibilty and Stateless session support
-- AMF metrics are available via metricfunc on the 5g Grafana dashboard
-
-## Upcoming Changes in AMF
-
-Compliance of the 5G Network functions can be found at [5G Compliance](https://docs.sd-core.opennetworking.org/main/overview/3gpp-compliance-5g.html)
-
-## Reach out to us through
-
-1. #sdcore-dev channel in [Aether Community Slack](https://aether5g-project.slack.com)
-2. Raise Github [issues](https://github.com/omec-project/amf/issues/new)
+Apache-2.0, as upstream. See `LICENSE` and `NOTICE`.
